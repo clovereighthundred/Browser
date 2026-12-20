@@ -57,6 +57,9 @@ public struct BrowserWindow: View {
         }
         .frame(minWidth: 480, minHeight: 320)
         .onChange(of: engine.state.currentURL, initial: true) { syncAddress() }
+        .onChange(of: engine.state.loadError) { _, error in
+            if error != nil, engine.state.currentURL != nil { syncAddress() }
+        }
     }
 
     private func navigationButton(
