@@ -1,0 +1,286 @@
+Browser API for the Swift frontend
+==================================
+
+Local base URL  http://127.0.0.1:8000
+Send Content-Type: application/json with JSON bodies.
+
+FastAPI returns a tabId when Swift requests a new tab. Swift uses that ID for
+the tab and its WebKit view. Each page load gets a separate navigationId. Use
+that ID wherever a route contains {navigation_id}.
+
+
+Open a new tab
+--------------
+POST /tabs
+
+Call when the user presses New Tab. Send no request body.
+
+202 Accepted
+{
+  "action": "open_tab",
+  "tabId": "64fa790b-2ba3-415d-ae46-2b32f8395f2f"
+}
+
+Swift creates a tab and its WKWebView, then associates them with tabId. To open
+a URL in the new tab, pass that tabId to the navigation endpoint below.
+
+
+Close a tab
+-----------
+DELETE /tabs/{tab_id}
+
+Call when the user closes a tab. Put its ID in the path. Send no request body.
+
+202 Accepted
+{
+  "action": "close_tab",
+  "tabId": "64fa790b-2ba3-415d-ae46-2b32f8395f2f"
+}
+
+Swift removes the tab and releases its WKWebView. FastAPI returns the command
+for the supplied ID, and Swift can treat an already closed tab as done. Saved
+browsing history remains available after the tab closes.
+
+Open a page in a tab
+--------------------
+POST /tabs/{tab_id}/navigate
+
+Call when the user submits a URL, for example from the address bar. Put the
+target tab's ID in the path, as in POST /tabs/tab-1/navigate.
+
+Request JSON
+{
+  "url": "https://example.com/"
+}
+
+url is required and must be an HTTP or HTTPS URL.
+
+202 Accepted
+{
+  "action": "navigate",
+  "navigationId": "bca57626-0ff1-4f7f-8e9b-68e720b2b484",
+  "tabId": "tab-1",
+  "url": "https://example.com/"
+}
+
+202 means FastAPI accepted the request and created the command. Swift uses tabId
+to find the tab's WKWebView and loads the returned url. Keep navigationId with
+that WebKit load so you can report its outcome.
+
+422 means url is missing or invalid.
+
+
+Go back in a tab
+----------------
+POST /tabs/{tab_id}/back
+
+Call when the user presses Back. Put the active tab's ID in the path. Send no
+request body.
+
+202 Accepted
+{
+  "action": "back",
+  "navigationId": "fae90222-7775-4579-af24-2ffcad6cb922",
+  "tabId": "tab-1"
+}
+
+Swift calls goBack() on the tab's WKWebView. WebKit chooses the previous page
+from the tab's history. If there's no previous page, report navigation.failed
+with the returned navigationId.
+
+
+Go forward in a tab
+-------------------
+POST /tabs/{tab_id}/forward
+
+Call when the user presses Forward. Put the active tab's ID in the path. Send
+no request body.
+
+202 Accepted
+{
+  "action": "forward",
+  "navigationId": "8502aca8-ec6f-4d5a-ada9-976552c19157",
+  "tabId": "tab-1"
+}
+
+Swift calls goForward() on the tab's WKWebView. WebKit chooses the next page
+from the tab's history. If there's no next page, report navigation.failed with
+the returned navigationId.
+
+
+Reload the current page
+-----------------------
+POST /tabs/{tab_id}/reload
+
+Call when the user presses Reload. Put the active tab's ID in the path. Send
+no request body.
+
+202 Accepted
+{
+  "action": "reload",
+  "navigationId": "4e081143-8cf0-4468-bcd7-2af83cb0af0c",
+  "tabId": "tab-1"
+}
+
+Swift calls reload() on the tab's WKWebView. WebKit reloads the current page.
+If the tab has no page to reload, report navigation.failed with the returned
+navigationId.
+
+
+Report a page load result
+-------------------------
+PUT /navigations/{navigation_id}/result
+
+Call when WebKit reports that the load finished or failed, or when Swift can't
+start the load. Use the navigationId from the command for that specific load.
+
+Request JSON for a finished load
+{
+  "event": "navigation.finished",
+  "url": "https://example.com/",
+  "title": "Example Domain"
+}
+
+Send the URL WebKit ended up on after any redirects. title is optional and
+defaults to null.
+
+Request JSON for a failed load
+{
+  "event": "navigation.failed",
+  "error": "The page could not be loaded."
+}
+
+error is a nonempty string describing the failure.
+
+200 OK
+{
+  "command": {
+    "action": "navigate",
+    "navigationId": "bca57626-0ff1-4f7f-8e9b-68e720b2b484",
+    "tabId": "tab-1",
+    "url": "https://example.com/"
+  },
+  "result": {
+    "event": "navigation.finished",
+    "url": "https://example.com/",
+    "title": "Example Domain"
+  }
+}
+
+200 means FastAPI saved the result. command matches the original POST response.
+Only the navigate command includes a url. For Back, Forward, and Reload, use
+result.url from a successful load to update the address bar. For a failed load,
+result has the navigation.failed format shown above. Resending the same result
+returns 200.
+
+FastAPI saves a history visit for a successful Navigate, Back, or Forward result.
+It stores the final URL after redirects and uses navigationId as the visitId.
+Repeating the same result creates one history entry. Reloads and failed results
+are skipped.
+
+404 means the navigation ID is unknown. {"detail": "Navigation not found"}
+409 means a different result was already saved. {"detail": "Navigation already has a result"}
+422 means the navigation ID or request body is invalid.
+
+
+Check a page load result
+------------------------
+GET /navigations/{navigation_id}
+
+Call if the frontend needs to check what FastAPI has recorded for a load.
+Use the ID from the command in the path. Send no request body.
+
+200 OK while waiting for Swift to report the outcome
+{
+  "command": {
+    "action": "navigate",
+    "navigationId": "bca57626-0ff1-4f7f-8e9b-68e720b2b484",
+    "tabId": "tab-1",
+    "url": "https://example.com/"
+  },
+  "result": null
+}
+
+Once Swift reports an outcome, GET returns the same command and result as PUT.
+This call is optional when Swift already has the outcome from WebKit.
+
+404 means the navigation ID is unknown. {"detail": "Navigation not found"}
+422 means the navigation ID is invalid.
+
+
+Read browsing history
+---------------------
+GET /history
+
+Call when the user opens the History screen. Send no request body. FastAPI
+returns visits across tabs, newest first. An empty history returns [].
+
+Optional query parameters
+limit   Number of visits to return, from 1 to 200. Defaults to 50.
+offset  Number of visits to skip. Defaults to 0.
+
+200 OK
+[
+  {
+    "visitId": "bca57626-0ff1-4f7f-8e9b-68e720b2b484",
+    "url": "https://example.com/",
+    "title": "Example Domain",
+    "visitedAt": "2026-12-20T14:15:00Z"
+  }
+]
+
+visitedAt is when FastAPI recorded the visit, in UTC. title can be null. Use
+the visit's url with the navigation endpoint to reopen a page from history.
+
+422 means limit or offset is invalid.
+
+
+Record a visit from a webpage
+-----------------------------
+PUT /history/{visit_id}
+
+Call after a successful top-level WebKit load that started inside a webpage,
+such as clicking a link. Generate a UUID in Swift for visit_id and reuse it
+when retrying the same visit. For loads that FastAPI started, use the navigation
+result endpoint instead, which records eligible visits automatically.
+
+Request JSON
+{
+  "url": "https://example.com/about",
+  "title": "About"
+}
+
+url is the final HTTP or HTTPS URL. title is optional and defaults to null.
+
+201 Created on the first request, 200 OK on an identical retry
+{
+  "visitId": "4091d772-b6fe-4425-bdbd-100942b7a45f",
+  "url": "https://example.com/about",
+  "title": "About",
+  "visitedAt": "2026-12-20T14:20:00Z"
+}
+
+409 means the visit ID was already used for a different URL or title.
+{"detail": "Visit ID already belongs to another visit"}
+
+422 means the visit ID or request JSON is invalid.
+
+
+How to read a validation error
+------------------------------
+A 422 response contains a detail array. Each item's loc shows where the error
+occurred, and msg describes the problem. This example is for a missing URL.
+
+{
+  "detail": [
+    {"type": "missing", "loc": ["body", "url"], "msg": "Field required", "input": {}}
+  ]
+}
+
+
+Try the flow locally
+--------------------
+Open http://127.0.0.1:8000/docs with the backend running. Call POST, copy the
+returned navigationId, and use it in PUT to submit a sample outcome. Then call
+GET to read it back. Navigation commands and results clear on restart. Browsing
+history is saved in SQLite and survives a restart.
