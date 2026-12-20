@@ -14,6 +14,7 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
 
     private let tabID: String
     private let api: BrowserAPI
+    private let downloads: WebKitDownloadManager
     private let onReportError: @MainActor (String) -> Void
     private let webView = WKWebView()
     // Keep late callbacks recognizable without retaining completed WebKit navigations.
@@ -22,9 +23,13 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
     private var pendingCommand: UUID?
     private var activeLoad: Load?
 
-    public init(tabID: String, api: BrowserAPI, onReportError: @escaping @MainActor (String) -> Void) {
+    public init(
+        tabID: String, api: BrowserAPI, downloads: WebKitDownloadManager = WebKitDownloadManager(),
+        onReportError: @escaping @MainActor (String) -> Void
+    ) {
         self.tabID = tabID
         self.api = api
+        self.downloads = downloads
         self.onReportError = onReportError
         super.init()
         webView.navigationDelegate = self
@@ -109,6 +114,29 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
         if let commandID {
             Self.report(.failed(reason), id: commandID, api: api, onError: onReportError)
         }
+    }
+
+    public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        action.shouldPerformDownload ? .download : .allow
+    }
+
+    public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let attachment = disposition?.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespaces).lowercased() == "attachment"
+        guard response.isForMainFrame, attachment || !response.canShowMIMEType else { return .allow }
+        // A file response ends page navigation without creating a browsing-history visit.
+        retireActiveLoad(reason: "The response became a download.")
+        syncWebViewState()
+        return .download
+    }
+
+    public func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        downloads.track(download)
+    }
+
+    public func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        downloads.track(download)
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

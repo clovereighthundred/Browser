@@ -2,35 +2,37 @@ import AppKit
 import BrowserCore
 import SwiftUI
 
-public struct BrowserWindow: View {
-    private let engine: any BrowserEngine
+struct BrowserWindow: View {
+    let engine: any BrowserEngine
+    let history: any HistoryStore
+    let downloads: any DownloadManager
+    @Binding var showHistory: Bool
+    @Binding var showDownloads: Bool
+    let addressFocusRequest: Int
+
     @State private var address = ""
     @State private var invalidAddress = false
+    @FocusState private var addressFocused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    public init(engine: any BrowserEngine) {
+    init(
+        engine: any BrowserEngine, history: any HistoryStore, downloads: any DownloadManager,
+        showHistory: Binding<Bool>, showDownloads: Binding<Bool>,
+        addressFocusRequest: Int
+    ) {
         self.engine = engine
+        self.history = history
+        self.downloads = downloads
+        _showHistory = showHistory
+        _showDownloads = showDownloads
+        self.addressFocusRequest = addressFocusRequest
     }
 
-    public var body: some View {
+    var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                navigationButton("Back", symbol: "chevron.left", enabled: engine.state.canGoBack) {
-                    engine.goBack()
-                }
-                navigationButton("Forward", symbol: "chevron.right", enabled: engine.state.canGoForward) {
-                    engine.goForward()
-                }
-                navigationButton("Reload", symbol: "arrow.clockwise", enabled: engine.state.currentURL != nil) {
-                    engine.reload()
-                }
-
-                TextField("Enter a web address", text: $address)
-                    .textFieldStyle(.roundedBorder)
-                    .disableAutocorrection(true)
-                    .onChange(of: address) { invalidAddress = false }
-                    .onSubmit(submitAddress)
-            }
-            .padding(12)
+            toolbar
+            Divider()
+            if engine.state.isLoading { progressLine }
 
             if invalidAddress {
                 statusMessage("Enter a valid web address, such as example.com.")
@@ -38,50 +40,120 @@ public struct BrowserWindow: View {
                 statusMessage(error)
             }
 
-            Divider()
-
             NativePageView(view: engine.pageView)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .top) {
-                    if engine.state.isLoading {
-                        ProgressView(value: engine.state.estimatedProgress)
-                            .progressViewStyle(.linear)
-                            .accessibilityLabel("Page load progress")
-                    }
-                }
-                .overlay {
-                    if engine.state.currentURL == nil, !engine.state.isLoading {
-                        ContentUnavailableView("No page loaded", systemImage: "globe")
-                    }
-                }
+                .background(Color(nsColor: .textBackgroundColor))
         }
-        .frame(minWidth: 480, minHeight: 320)
+        .onAppear {
+            if engine.state.currentURL == nil { addressFocused = true }
+        }
+        .onChange(of: addressFocusRequest) { focusAddress() }
         .onChange(of: engine.state.currentURL, initial: true) { syncAddress() }
         .onChange(of: engine.state.loadError) { _, error in
             if error != nil, engine.state.currentURL != nil { syncAddress() }
         }
     }
 
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                navigationButton("Back", symbol: "arrow.left", enabled: engine.state.canGoBack) {
+                    engine.goBack()
+                }
+                navigationButton("Forward", symbol: "arrow.right", enabled: engine.state.canGoForward) {
+                    engine.goForward()
+                }
+                navigationButton("Reload", symbol: "arrow.clockwise", enabled: engine.state.currentURL != nil) {
+                    engine.reload()
+                }
+            }
+
+            addressField
+
+            ChromeIconButton(title: "History", symbol: "clock.arrow.circlepath", isSelected: showHistory) {
+                showDownloads = false
+                showHistory.toggle()
+            }
+            .popover(isPresented: $showHistory, arrowEdge: .bottom) {
+                HistoryPanel(store: history) { url in
+                    showHistory = false
+                    engine.load(url)
+                }
+            }
+
+            ChromeIconButton(title: "Downloads", symbol: "arrow.down.circle", isSelected: showDownloads) {
+                showHistory = false
+                showDownloads.toggle()
+            }
+            .popover(isPresented: $showDownloads, arrowEdge: .bottom) {
+                DownloadsPanel(manager: downloads)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var addressField: some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return HStack(spacing: 8) {
+            Image(systemName: "globe")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Enter a web address", text: $address)
+                .accessibilityLabel("Web address")
+                .textFieldStyle(.plain)
+                .font(.callout)
+                .disableAutocorrection(true)
+                .focused($addressFocused)
+                .onChange(of: address) { invalidAddress = false }
+                .onSubmit(submitAddress)
+                .onExitCommand {
+                    syncAddress()
+                    addressFocused = false
+                }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .background(Color(nsColor: .controlBackgroundColor), in: shape)
+        .overlay {
+            shape.strokeBorder(
+                addressFocused ? Color.accentColor : Color.primary.opacity(contrast == .increased ? 0.55 : 0.14),
+                lineWidth: addressFocused ? 2 : 1
+            )
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var progressLine: some View {
+        let progress = min(1, max(0, engine.state.estimatedProgress))
+        return GeometryReader { geometry in
+            Rectangle().fill(Color.accentColor)
+                .frame(width: geometry.size.width * progress)
+        }
+        .frame(height: 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Page load progress")
+        .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
+    }
+
     private func navigationButton(
         _ title: String, symbol: String, enabled: Bool, action: @escaping () -> Void
     ) -> some View {
-        Button {
+        ChromeIconButton(title: title, symbol: symbol) {
             syncAddress()
             action()
-        } label: {
-            Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)
         }
         .disabled(!enabled)
-        .help(title)
     }
 
     private func statusMessage(_ message: String) -> some View {
-        Text(message)
+        Label(message, systemImage: "exclamationmark.circle")
             .font(.callout)
-            .foregroundStyle(.red)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding([.horizontal, .bottom], 12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private func submitAddress() {
@@ -97,6 +169,15 @@ public struct BrowserWindow: View {
     private func syncAddress() {
         invalidAddress = false
         address = engine.state.currentURL?.absoluteString ?? ""
+    }
+
+    private func focusAddress() {
+        addressFocused = true
+        Task { @MainActor in
+            if addressFocused, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor {
+                editor.selectAll(nil)
+            }
+        }
     }
 }
 

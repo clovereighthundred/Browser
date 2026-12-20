@@ -34,18 +34,27 @@ struct HistoryPanel: View {
                     Button {
                         open(entry.url)
                     } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(entry.title ?? entry.url.host ?? entry.url.absoluteString)
-                                .lineLimit(1)
-                            Text(entry.url.absoluteString)
-                                .lineLimit(1)
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.title ?? entry.url.host ?? entry.url.absoluteString)
+                                    .font(.callout.weight(.medium))
+                                    .lineLimit(1)
+                                Text(entry.url.absoluteString)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
                             Text(entry.visitedAt, format: .dateTime.month().day().hour().minute())
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
+                .listStyle(.plain)
             }
         }
         .frame(width: 360, height: 340)
