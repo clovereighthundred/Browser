@@ -49,6 +49,8 @@ public final class BrowserTabs {
             let tab = Tab(id: id, engine: engine)
             tabs.append(tab)
             selected = tab
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            failure = Failure(message: "Start the local backend, then try again.", action: .open)
         } catch {
             failure = Failure(message: "Couldn’t open a tab. \(error.localizedDescription)", action: .open)
         }
