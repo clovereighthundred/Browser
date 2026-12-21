@@ -8,11 +8,12 @@ public final class BrowserTabs {
     struct Tab: Identifiable {
         let id: String
         let engine: any BrowserEngine
+        let initialURL: URL?
     }
 
     struct Failure {
         enum Action {
-            case open
+            case open(URL?)
             case close(String)
         }
 
@@ -20,8 +21,13 @@ public final class BrowserTabs {
         let action: Action
     }
 
+    /// Receives the tab ID, an action that opens an address in a new tab, and an error reporter.
+    public typealias MakeEngine = @MainActor (
+        String, @escaping @MainActor (URL) -> Void, @escaping @MainActor (String) -> Void
+    ) -> any BrowserEngine
+
     private let api: BrowserAPI
-    private let makeEngine: @MainActor (String, @escaping @MainActor (String) -> Void) -> any BrowserEngine
+    private let makeEngine: MakeEngine
     private(set) var tabs: [Tab] = []
     private(set) var selected: Tab?
     private(set) var isOpening = false
@@ -31,28 +37,34 @@ public final class BrowserTabs {
 
     public init(
         api: BrowserAPI,
-        makeEngine: @escaping @MainActor (String, @escaping @MainActor (String) -> Void) -> any BrowserEngine
+        makeEngine: @escaping MakeEngine
     ) {
         self.api = api
         self.makeEngine = makeEngine
     }
 
-    func openTab() async {
-        guard !isOpening else { return }
+    func openTab(loading url: URL? = nil) async {
+        // Ignore repeated New Tab presses, but never drop a link the user clicked.
+        guard url != nil || !isOpening else { return }
         isOpening = true
         defer { isOpening = false }
         failure = nil
 
         do {
             let id = try await api.openTab()
-            let engine = makeEngine(id) { [weak self] message in self?.reportError = message }
-            let tab = Tab(id: id, engine: engine)
+            let engine = makeEngine(
+                id,
+                { [weak self] url in Task { await self?.openTab(loading: url) } },
+                { [weak self] message in self?.reportError = message }
+            )
+            let tab = Tab(id: id, engine: engine, initialURL: url)
             tabs.append(tab)
             selected = tab
+            if let url { engine.load(url) }
         } catch let error as URLError where error.code == .cannotConnectToHost {
-            failure = Failure(message: "Start the local backend, then try again.", action: .open)
+            failure = Failure(message: "Start the local backend, then try again.", action: .open(url))
         } catch {
-            failure = Failure(message: "Couldn’t open a tab. \(error.localizedDescription)", action: .open)
+            failure = Failure(message: "Couldn’t open a tab. \(error.localizedDescription)", action: .open(url))
         }
     }
 
@@ -86,7 +98,7 @@ public final class BrowserTabs {
 
     func retry() async {
         switch failure?.action {
-        case .open: await openTab()
+        case .open(let url): await openTab(loading: url)
         case .close(let id): await closeTab(id)
         case nil: break
         }

@@ -17,8 +17,8 @@ struct BrowserApp: App {
         self.backend = backend
         self.api = api
         self.downloads = downloads
-        tabs = BrowserTabs(api: api) { id, onReportError in
-            WebKitEngine(tabID: id, api: api, downloads: downloads, onReportError: onReportError)
+        tabs = BrowserTabs(api: api) { id, onOpenTab, onReportError in
+            WebKitEngine(tabID: id, api: api, downloads: downloads, onOpenTab: onOpenTab, onReportError: onReportError)
         }
         // SwiftPM runs a bare executable, so opt into regular macOS app activation.
         NSApplication.shared.setActivationPolicy(.regular)
