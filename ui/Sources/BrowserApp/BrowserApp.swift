@@ -8,10 +8,13 @@ struct BrowserApp: App {
     private let api: BrowserAPI
     private let tabs: BrowserTabs
     private let downloads: WebKitDownloadManager
+    private let backend: BundledBackend
 
     init() {
-        let api = BrowserAPI()
+        let backend = BundledBackend()
+        let api = BrowserAPI(connection: { try await backend.connection() })
         let downloads = WebKitDownloadManager()
+        self.backend = backend
         self.api = api
         self.downloads = downloads
         tabs = BrowserTabs(api: api) { id, onReportError in
@@ -24,6 +27,9 @@ struct BrowserApp: App {
     var body: some Scene {
         Window("Browser", id: "browser") {
             TabbedBrowserWindow(tabs: tabs, history: api, downloads: downloads)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    backend.stop()
+                }
         }
         .defaultSize(width: 960, height: 640)
         .windowStyle(.hiddenTitleBar)

@@ -53,12 +53,16 @@ public struct BrowserAPI: HistoryStore {
         }
     }
 
-    private let baseURL: URL
+    private let connection: @Sendable () async throws -> (baseURL: URL, token: String?)
     private let session: URLSession
 
     public init(baseURL: URL = URL(string: "http://127.0.0.1:8000")!, session: URLSession = .shared) {
-        self.baseURL = baseURL
+        self.init(session: session) { (baseURL, nil) }
+    }
+
+    public init(session: URLSession = .shared, connection: @escaping @Sendable () async throws -> (URL, String?)) {
         self.session = session
+        self.connection = connection
     }
 
     public func openTab() async throws -> String {
@@ -80,7 +84,7 @@ public struct BrowserAPI: HistoryStore {
 
     func navigationCommand(for tabID: String, action: Action, url: URL?) async throws -> NavigationCommand {
         let body = try url.map { try JSONEncoder().encode(Visit(url: $0, title: nil)) }
-        let request = request("POST", ["tabs", tabID, action.rawValue], body: body)
+        let request = try await request("POST", ["tabs", tabID, action.rawValue], body: body)
         let data = try await send(request, expecting: [202])
         let command = try JSONDecoder().decode(NavigationCommand.self, from: data)
         guard command.action == action, command.tabId == tabID else {
@@ -98,12 +102,12 @@ public struct BrowserAPI: HistoryStore {
             body = ResultBody(event: "navigation.failed", error: error)
         }
         let data = try JSONEncoder().encode(body)
-        let request = request("PUT", ["navigations", navigationID.uuidString, "result"], body: data)
+        let request = try await request("PUT", ["navigations", navigationID.uuidString, "result"], body: data)
         try await write(request, expecting: [200])
     }
 
     public func recentEntries() async throws -> [HistoryEntry] {
-        let base = request("GET", ["history"])
+        let base = try await request("GET", ["history"])
         var request = base
         request.url = base.url?.appending(queryItems: [URLQueryItem(name: "limit", value: "50")])
         let data = try await send(request, expecting: [200])
@@ -125,14 +129,18 @@ public struct BrowserAPI: HistoryStore {
 
     public func record(_ entry: HistoryEntry) async throws {
         let body = try JSONEncoder().encode(Visit(url: entry.url, title: entry.title))
-        let request = request("PUT", ["history", entry.id.uuidString], body: body)
+        let request = try await request("PUT", ["history", entry.id.uuidString], body: body)
         try await write(request, expecting: [200, 201])
     }
 
-    private func request(_ method: String, _ path: [String], body: Data? = nil) -> URLRequest {
+    private func request(_ method: String, _ path: [String], body: Data? = nil) async throws -> URLRequest {
+        let (baseURL, token) = try await connection()
         let url = path.reduce(baseURL) { $0.appending(component: $1) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = method
+        if let token {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
