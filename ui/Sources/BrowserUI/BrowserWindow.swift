@@ -48,7 +48,7 @@ struct BrowserWindow: View {
         .onChange(of: tabs.selected?.id, initial: true) {
             showHistory = false
             syncAddress()
-            addressFocused = navigationEngine != nil && state?.currentURL == nil
+            addressFocused = navigationEngine != nil && state?.currentURL == nil && tabs.selected?.initialURL == nil
         }
         .onChange(of: state?.currentURL) {
             if !addressFocused { syncAddress() }

@@ -9,3 +9,5 @@ DerivedData/
 .venv/
 __pycache__/
 /backend/data/
+/.agents/
+/frontend endpoints note.txt

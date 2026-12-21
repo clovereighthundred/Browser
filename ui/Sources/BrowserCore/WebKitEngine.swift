@@ -3,10 +3,11 @@ import Foundation
 import WebKit
 
 @MainActor
-public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
+public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate, WKUIDelegate {
     private struct Load {
         let navigation: WKNavigation
         let commandID: UUID?
+        var started = false
     }
 
     public let state = BrowserState()
@@ -15,6 +16,7 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
     private let tabID: String
     private let api: BrowserAPI
     private let downloads: WebKitDownloadManager
+    private let onOpenTab: @MainActor (URL) -> Void
     private let onReportError: @MainActor (String) -> Void
     private let webView = WKWebView()
     // Keep late callbacks recognizable without retaining completed WebKit navigations.
@@ -25,19 +27,28 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
 
     public init(
         tabID: String, api: BrowserAPI, downloads: WebKitDownloadManager = WebKitDownloadManager(),
+        onOpenTab: @escaping @MainActor (URL) -> Void = { _ in },
         onReportError: @escaping @MainActor (String) -> Void
     ) {
         self.tabID = tabID
         self.api = api
         self.downloads = downloads
+        self.onOpenTab = onOpenTab
         self.onReportError = onReportError
         super.init()
         webView.navigationDelegate = self
+        webView.uiDelegate = self
+        // Pages may open a tab in response to a click, but not on their own.
+        webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         observe(\.url)
         observe(\.title)
         observe(\.canGoBack)
         observe(\.canGoForward)
-        observe(\.isLoading)
+        observe(\.isLoading) { engine in
+            // WebKit sends no delegate callbacks when a command only moves within the current page, such as
+            // to an anchor. A load that stopped without ever starting has ended that way.
+            if !engine.webView.isLoading, engine.activeLoad?.started == false { engine.finishActiveLoad() }
+        }
         observe(\.estimatedProgress)
         syncWebViewState()
     }
@@ -120,6 +131,15 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
         action.shouldPerformDownload ? .download : .allow
     }
 
+    public func webView(
+        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+        for action: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        // The backend issues tab IDs asynchronously, so open the address in a new tab instead of returning a view.
+        if let url = action.request.url, Self.isWebURL(url) { onOpenTab(url) }
+        return nil
+    }
+
     public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
         let attachment = disposition?.split(separator: ";").first?
@@ -140,13 +160,21 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard let navigation, !knownNavigations.contains(navigation) else { return }
-        pendingCommand = nil
-        startTracking(navigation, commandID: nil)
+        guard let navigation else { return }
+        if !knownNavigations.contains(navigation) {
+            pendingCommand = nil
+            startTracking(navigation, commandID: nil)
+        }
+        if activeLoad?.navigation === navigation { activeLoad?.started = true }
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let navigation, let load = activeLoad, load.navigation === navigation else { return }
+        guard let navigation, activeLoad?.navigation === navigation else { return }
+        finishActiveLoad()
+    }
+
+    private func finishActiveLoad() {
+        guard let load = activeLoad else { return }
         activeLoad = nil
         syncWebViewState()
 
@@ -159,16 +187,21 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
             return
         }
 
-        if let id = load.commandID {
-            Self.report(.finished(.init(url: url, title: webView.title)), id: id, api: api, onError: onReportError)
-        } else {
-            let entry = HistoryEntry(url: url, title: webView.title)
-            Task { [api, onReportError] in
-                do {
-                    try await api.record(entry)
-                } catch {
-                    onReportError("Couldn’t save a history visit. \(error.localizedDescription)")
-                }
+        let loadedTitle = webView.title
+        Task { [webView, api, onReportError] in
+            // A fast page can finish before webView.title arrives, so read the title from the page.
+            let pageTitle = try? await webView.evaluateJavaScript("document.title", in: nil, contentWorld: .defaultClient)
+            let isSamePage = webView.url.map(Self.withoutFragment) == Self.withoutFragment(url)
+            let title = [isSamePage ? pageTitle as? String : nil, loadedTitle]
+                .compactMap { $0 }.first { !$0.isEmpty }
+            if let id = load.commandID {
+                Self.report(.finished(.init(url: url, title: title)), id: id, api: api, onError: onReportError)
+                return
+            }
+            do {
+                try await api.record(HistoryEntry(url: url, title: title))
+            } catch {
+                onReportError("Couldn’t save a history visit. \(error.localizedDescription)")
             }
         }
     }
@@ -201,6 +234,10 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
         return (scheme == "http" || scheme == "https") && url.host != nil
     }
 
+    private static func withoutFragment(_ url: URL) -> Substring {
+        url.absoluteString.prefix { $0 != "#" }
+    }
+
     private static func report(
         _ result: BrowserAPI.NavigationResult,
         id: UUID,
@@ -216,9 +253,15 @@ public final class WebKitEngine: NSObject, BrowserEngine, WKNavigationDelegate {
         }
     }
 
-    private func observe<Value>(_ keyPath: KeyPath<WKWebView, Value>) {
+    private func observe<Value>(
+        _ keyPath: KeyPath<WKWebView, Value>, onChange: (@MainActor @Sendable (WebKitEngine) -> Void)? = nil
+    ) {
         observations.append(webView.observe(keyPath) { [weak self] _, _ in
-            Task { @MainActor [weak self] in self?.syncWebViewState() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                onChange?(self)
+                self.syncWebViewState()
+            }
         })
     }
 

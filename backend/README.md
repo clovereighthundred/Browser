@@ -15,8 +15,6 @@ python -m uvicorn backend.main:app --reload
 
 Open [the API docs](http://127.0.0.1:8000/docs) to try the routes.
 
-See the [frontend endpoint note](../frontend%20endpoints%20note.txt) for request and response examples. Update it in the same change whenever you add or change an endpoint.
-
 ## Open a page
 
 Call `POST /tabs/tab-1/navigate` with this JSON body.
